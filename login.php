@@ -78,38 +78,64 @@ $pdo->exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR(150)
 $pdo->exec("CREATE UNIQUE INDEX IF NOT EXISTS users_chat_number_unique ON users(chat_number) WHERE chat_number IS NOT NULL");
 $pdo->exec("CREATE TABLE IF NOT EXISTS signup_otps (email VARCHAR(255) PRIMARY KEY, display_name VARCHAR(150) NOT NULL, password_hash VARCHAR(255) NOT NULL, otp_hash VARCHAR(255) NOT NULL, expires_at TIMESTAMPTZ NOT NULL, attempts INT NOT NULL DEFAULT 0, sent_at TIMESTAMPTZ NOT NULL DEFAULT now(), verified_at TIMESTAMPTZ)");
 function sendSignupOtp(string $to,string $otp):array {
- $sender=trim((string)(getenv('GMAIL_ADDRESS')?:''));
- $appPassword=preg_replace('/\s+/', '', (string)(getenv('GMAIL_APP_PASSWORD')?:''));
- if(!filter_var($sender,FILTER_VALIDATE_EMAIL)||$appPassword==='')return [false,'Email sending is not configured. Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD in Render.'];
- if(!filter_var($to,FILTER_VALIDATE_EMAIL))return [false,'Invalid recipient email.'];
- $socket=@stream_socket_client('ssl://smtp.gmail.com:465',$errno,$errstr,12,STREAM_CLIENT_CONNECT);
- if(!$socket){error_log('Gmail SMTP connection failed: '.$errno.' '.$errstr);return [false,'Could not connect to Gmail SMTP. Check your hosting provider’s SMTP restrictions.'];}
- stream_set_timeout($socket,15);
- try {
-  $read=function()use($socket):array {
-   $lines='';
-   do { $line=fgets($socket,2048);if($line===false)throw new RuntimeException('SMTP connection ended unexpectedly.');$lines.=$line; }while(strlen($line)<4||$line[3]==='-');
-   return [(int)substr($line,0,3),$lines];
-  };
-  $command=function(string $line,array $expected)use($socket,$read):void {
-   if(fwrite($socket,$line."\r\n")===false)throw new RuntimeException('SMTP write failed.');
-   [$status,$response]=$read();if(!in_array($status,$expected,true))throw new RuntimeException('SMTP response '.$status.': '.trim($response));
-  };
-  [$status]=$read();if($status!==220)throw new RuntimeException('SMTP greeting failed.');
-  $command('EHLO coffeesales.local',[250]);
-  $command('AUTH LOGIN',[334]);
-  $command(base64_encode($sender),[334]);
-  $command(base64_encode($appPassword),[235]);
-  $command('MAIL FROM:<'.$sender.'>',[250]);
-  $command('RCPT TO:<'.$to.'>',[250,251]);
-  $command('DATA',[354]);
-  $body="Your Coffee Sales verification code is: $otp\r\n\r\nThis code expires in 10 minutes. Do not share it.\r\n";
-  $message='From: Coffee Sales Analysis <'.$sender.">\r\n".'To: <'.$to.">\r\n"."Subject: Your Coffee Sales verification code\r\n"."MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n".$body;
-  $message=preg_replace('/(?m)^\./','..',$message);
-  $command(rtrim($message,"\r\n")."\r\n.",[250]);
-  try{$command('QUIT',[221]);}catch(Throwable $ignored){}
-  fclose($socket);return [true,''];
- }catch(Throwable $e){error_log('Gmail OTP delivery failed: '.preg_replace('/[\r\n]+/',' ',substr($e->getMessage(),0,200)));fclose($socket);return [false,'Email could not be sent. Check your Gmail App Password and Render logs.'];}
+    // Email delivery through Resend's HTTPS API (avoids SMTP port restrictions on Render).
+    $apiKey = trim((string)(getenv('RESEND_API_KEY') ?: ''));
+    $fromEmail = trim((string)(getenv('OTP_FROM_EMAIL') ?: ''));
+
+    if ($apiKey === '') {
+        return [false, 'Email sending is not configured. Set RESEND_API_KEY in Render.'];
+    }
+    if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
+        return [false, 'Invalid recipient email.'];
+    }
+    if (!filter_var($fromEmail, FILTER_VALIDATE_EMAIL)) {
+        return [false, 'Set OTP_FROM_EMAIL to an email address verified with Resend.'];
+    }
+    if (!function_exists('curl_init')) {
+        error_log('Resend OTP delivery failed: PHP cURL extension is unavailable.');
+        return [false, 'Email service is unavailable. Please contact the administrator.'];
+    }
+
+    $payload = [
+        'from' => 'Coffee Sales Analysis <' . $fromEmail . '>',
+        'to' => [$to],
+        'subject' => 'Your Coffee Sales verification code',
+        'text' => "Your Coffee Sales verification code is: {$otp}
+
+This code expires in 10 minutes. Do not share it."
+    ];
+
+    $ch = curl_init('https://api.resend.com/emails');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 20,
+        CURLOPT_HTTPHEADER => [
+            'Authorization: Bearer ' . $apiKey,
+            'Content-Type: application/json',
+            'Accept: application/json'
+        ],
+        CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_SLASHES)
+    ]);
+
+    $response = curl_exec($ch);
+    $curlError = curl_error($ch);
+    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($response === false) {
+        error_log('Resend OTP request failed: ' . substr($curlError, 0, 200));
+        return [false, 'Could not reach the email service. Please try again later.'];
+    }
+
+    if ($httpCode < 200 || $httpCode >= 300) {
+        // Log the provider response for diagnosis, but do not expose API details to users.
+        error_log('Resend OTP API returned HTTP ' . $httpCode . ': ' . substr((string)$response, 0, 500));
+        return [false, 'Email could not be sent. Check the email service configuration and try again.'];
+    }
+
+    return [true, ''];
 }
 function verifiedCountry(float $lat,float $lon):?string {
  if(!function_exists('curl_init'))return null;
