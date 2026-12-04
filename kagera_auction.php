@@ -4214,11 +4214,18 @@ function kageraPopulateAuctionFilterFromRows(rows)
 
     if (!seasonSelect || !auctionSelect) return;
 
+    // High & Low and Sales Summary are catalogue-led reports. An auction
+    // must remain selectable even when it has offered kilos but zero sales.
+    const reportMode = kageraReportType &&
+        (kageraReportType.value === "high_low" ||
+         kageraReportType.value === "sales_summary");
+    if (reportMode && Array.isArray(kageraCatalogueData)) {
+        rows = kageraCatalogueData;
+    }
+
     const selectedSeason = seasonSelect.value;
 
-    // Build the auction list from the currently loaded results and, when
-    // selected, restrict it to the chosen season. This also guarantees that
-    // `sorted` is defined before it is used below.
+    // Build the auction list from the correct source for the current view.
     const auctions = new Set();
 
     (rows || []).forEach(function(row) {
@@ -4272,7 +4279,11 @@ function kageraPopulateAuctionFilterFromRows(rows)
 
 function kageraPopulateAuctionFilter()
 {
-    kageraPopulateAuctionFilterFromRows(kageraAllResults);
+    const reportMode = kageraReportType &&
+        (kageraReportType.value === "high_low" ||
+         kageraReportType.value === "sales_summary");
+    const sourceRows = reportMode ? kageraCatalogueData : kageraAllResults;
+    kageraPopulateAuctionFilterFromRows(sourceRows);
 }
 
 function kageraGetFilteredResults()
@@ -5446,6 +5457,11 @@ async function loadKageraResults(options = {})
     }
 
     if (type === "high_low" || type === "sales_summary") {
+        // Load Catalogue first: it is the authoritative source for auctions
+        // with offered kilos, including auctions where nothing was sold.
+        await loadKageraData("catalogue", { force: force });
+        kageraPopulateSeasonFilterFromRows(kageraCatalogueData);
+        kageraPopulateAuctionFilterFromRows(kageraCatalogueData);
         return await kageraShowReport();
     }
 
@@ -5700,21 +5716,21 @@ async function kageraInitializeDefaultView()
 {
     /*
      * Default landing view: High & Low for the latest auction in the
-     * database. "Latest" is determined by Auction Date first, then by
-     * numeric Auction No. This avoids assuming the highest auction number
-     * always has the newest date.
+     * Catalogue. This includes auctions that had coffee offered but no
+     * recorded sales, which must still appear in the Auction No dropdown.
      */
     try {
-        const rows = await loadKageraData("results");
-        if (!Array.isArray(rows) || rows.length === 0) {
-            if (kageraDisplayType) kageraDisplayType.value = "high_low";
-            kageraSyncUploadWithDisplay();
-            await kageraShowReport();
-            return;
-        }
+        if (kageraDisplayType) kageraDisplayType.value = "high_low";
 
-        const valid = rows.filter(function(row) {
-            return row && String(row.auction_no ?? "").trim() && String(row.auction_date ?? "").trim();
+        const resultsTable = document.getElementById("kageraResultsTable");
+        const catalogueTable = document.getElementById("kageraCatalogueTable");
+        if (resultsTable) resultsTable.style.display = "none";
+        if (catalogueTable) catalogueTable.style.display = "none";
+
+        const rows = await loadKageraData("catalogue");
+        const valid = (Array.isArray(rows) ? rows : []).filter(function(row) {
+            return row && String(row.auction_no ?? "").trim() &&
+                String(row.auction_date ?? "").trim();
         });
 
         valid.sort(function(a, b) {
@@ -5724,30 +5740,28 @@ async function kageraInitializeDefaultView()
             const na = kageraAuctionNumber(a.auction_no);
             const nb = kageraAuctionNumber(b.auction_no);
             if (na !== null && nb !== null && na !== nb) return nb - na;
-            return String(b.auction_no).localeCompare(String(a.auction_no), undefined, {numeric:true,sensitivity:"base"});
+            return String(b.auction_no).localeCompare(
+                String(a.auction_no), undefined,
+                {numeric:true, sensitivity:"base"}
+            );
         });
 
         const latest = valid[0];
-        if (!latest) return;
-
-        const latestSeason = kageraGetSeason(latest.auction_date) || "";
-        const latestAuction = String(latest.auction_no || "").trim();
         const seasonSelect = document.getElementById("kageraSeasonFilter");
         const auctionSelect = document.getElementById("kageraAuctionFilter");
 
         kageraPopulateSeasonFilterFromRows(rows);
-        if (seasonSelect && latestSeason) seasonSelect.value = latestSeason;
-        kageraPopulateAuctionFilterFromRows(rows);
-        if (auctionSelect && latestAuction) auctionSelect.value = latestAuction;
+        if (latest) {
+            const latestSeason = kageraGetSeason(latest.auction_date) || "";
+            const latestAuction = String(latest.auction_no || "").trim();
+            if (seasonSelect && latestSeason) seasonSelect.value = latestSeason;
+            kageraPopulateAuctionFilterFromRows(rows);
+            if (auctionSelect && latestAuction) auctionSelect.value = latestAuction;
+        } else {
+            kageraPopulateAuctionFilterFromRows(rows);
+        }
 
-        if (kageraDisplayType) kageraDisplayType.value = "high_low";
         kageraSyncUploadWithDisplay();
-
-        const resultsTable = document.getElementById("kageraResultsTable");
-        const catalogueTable = document.getElementById("kageraCatalogueTable");
-        if (resultsTable) resultsTable.style.display = "none";
-        if (catalogueTable) catalogueTable.style.display = "none";
-
         await kageraShowReport();
     } catch (error) {
         console.error("Kagera default High & Low initialization:", error);
