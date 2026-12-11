@@ -1,8 +1,8 @@
-Here is the completed main shell file with **Production / Raw Coffee** added to the sidebar navigation (`openRawCoffee`) and main content area (`#raw-coffee` embedding the standalone `raw_coffee.php` frame), along with the navigation handlers so every menu item works cleanly.
 
-```php
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 
 if (
     !isset($_SESSION["logged_in"]) ||
@@ -1910,5 +1910,3 @@ document.addEventListener('click', () => {
 
 </body>
 </html>
-
-```
