@@ -1,8 +1,5 @@
-
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+session_start();
 
 if (
     !isset($_SESSION["logged_in"]) ||
@@ -11,9 +8,6 @@ if (
     header("Location: login.php");
     exit;
 }
-
-$displayName = htmlspecialchars((string)($_SESSION["username"] ?? $_SESSION["user_name"] ?? "User"), ENT_QUOTES, "UTF-8");
-$initials = strtoupper(mb_substr($displayName !== "" ? $displayName : "U", 0, 1));
 ?>
 <!DOCTYPE html>
 <html lang="en">
