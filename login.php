@@ -130,9 +130,24 @@ This code expires in 10 minutes. Do not share it."
     }
 
     if ($httpCode < 200 || $httpCode >= 300) {
-        // Log the provider response for diagnosis, but do not expose API details to users.
-        error_log('Resend OTP API returned HTTP ' . $httpCode . ': ' . substr((string)$response, 0, 500));
-        return [false, 'Email could not be sent. Check the email service configuration and try again.'];
+        $provider = json_decode((string)$response, true);
+        $providerMessage = trim((string)($provider['message'] ?? $provider['error'] ?? ''));
+        $providerName = trim((string)($provider['name'] ?? ''));
+        error_log('Resend OTP API failure. HTTP ' . $httpCode .
+            '; name=' . $providerName .
+            '; message=' . substr($providerMessage, 0, 500) .
+            '; response=' . substr((string)$response, 0, 1000));
+
+        if ($httpCode === 401 || $httpCode === 403) {
+            return [false, 'Resend rejected the API key or sender. Check RESEND_API_KEY and verify that OTP_FROM_EMAIL uses a domain verified in Resend.'];
+        }
+        if ($httpCode === 422) {
+            return [false, 'Resend rejected the sender or recipient. Check OTP_FROM_EMAIL, verify the sender domain in Resend, and confirm the recipient address.'];
+        }
+        if ($httpCode === 429) {
+            return [false, 'The email provider rate limit was reached. Wait one minute and try again.'];
+        }
+        return [false, 'Resend could not send the verification email (HTTP ' . $httpCode . '). Check the Resend error in Render Logs and verify the sender configuration.'];
     }
 
     return [true, ''];
@@ -149,8 +164,10 @@ if($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['signup_action'])){
  if(!hash_equals($_SESSION['auth_csrf'],(string)($_POST['csrf']??'')))throw new RuntimeException('Security token expired. Reload and try again.');
  $act=(string)$_POST['signup_action'];
  if($act==='start'){
-  $email=strtolower(trim((string)($_POST['email']??'')));$name=trim((string)($_POST['display_name']??''));$password=(string)($_POST['new_password']??'');
-  if(!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($email)>100||mb_strlen($name)<2||mb_strlen($name)>150||strlen($password)<6)throw new RuntimeException('Enter a valid email, name and password of at least 6 characters.');
+  $email=strtolower(trim((string)($_POST['email']??'')));$confirmEmail=strtolower(trim((string)($_POST['confirm_email']??'')));$name=trim((string)($_POST['display_name']??''));$password=(string)($_POST['new_password']??'');
+   if(!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($email)>100||mb_strlen($name)<2||mb_strlen($name)>150||strlen($password)<6)throw new RuntimeException('Enter a valid email, name and password of at least 6 characters.');
+   if($email!==$confirmEmail)throw new RuntimeException('Email addresses do not match. Please enter the same email address in both fields.');
+   if(!hash_equals($password,(string)($_POST['confirm_password']??'')))throw new RuntimeException('Passwords do not match. Please enter the same password in both fields.');
   $q=$pdo->prepare('SELECT 1 FROM users WHERE lower(username)=?');$q->execute([$email]);if($q->fetchColumn())throw new RuntimeException('This email is already registered. Please log in.');
   $q=$pdo->prepare('SELECT sent_at FROM signup_otps WHERE email=?');$q->execute([$email]);$last=$q->fetchColumn();if($last&&time()-strtotime($last)<60)throw new RuntimeException('Please wait one minute before requesting another code.');
   $otp=(string)random_int(1000,9999);[$sent,$deliveryError]=sendSignupOtp($email,$otp);if(!$sent)throw new RuntimeException($deliveryError);
@@ -724,8 +741,11 @@ body{background:#f5f3f0;color:#292524}
 <?php if($signupStep==='start'):?>
 <form method="post"><input type="hidden" name="csrf" value="<?=htmlspecialchars($_SESSION['auth_csrf'],ENT_QUOTES,'UTF-8')?>"><input type="hidden" name="signup_action" value="start">
 <div class="form-group"><label for="display_name">Full name</label><input id="display_name" name="display_name" maxlength="150" autocomplete="name" placeholder="Your full name" required></div>
-<div class="form-group"><label for="email">Email address</label><input id="email" type="email" name="email" autocomplete="email" placeholder="name@example.com" required></div>
-<div class="form-group"><label for="new_password">Create password</label><input id="new_password" type="password" name="new_password" minlength="6" autocomplete="new-password" placeholder="At least 6 characters" required></div>
+<div class="form-group"><label for="email">Email address</label><input id="email" type="email" name="email" maxlength="100" autocomplete="email" placeholder="name@example.com" required></div>
+<div class="form-group"><label for="confirm_email">Confirm email address</label><input id="confirm_email" type="email" name="confirm_email" maxlength="100" autocomplete="off" placeholder="Re-enter your email address" required></div>
+<div class="form-group"><label for="new_password">Create password</label><div class="password-wrapper"><input id="new_password" type="password" name="new_password" minlength="6" autocomplete="new-password" placeholder="At least 6 characters" required><button type="button" class="password-toggle" aria-label="Show password" aria-pressed="false" onclick="toggleFieldPassword('new_password',this)">👁</button></div></div>
+<div class="form-group"><label for="confirm_password">Confirm password</label><div class="password-wrapper"><input id="confirm_password" type="password" name="confirm_password" minlength="6" autocomplete="new-password" placeholder="Re-enter your password" required><button type="button" class="password-toggle" aria-label="Show password" aria-pressed="false" onclick="toggleFieldPassword('confirm_password',this)">👁</button></div></div>
+<p id="signupMatchMessage" class="auth-note" aria-live="polite" style="display:none;margin:-5px 0 12px;text-align:left"></p>
 <button class="login-button" type="submit">Continue</button></form>
 <?php elseif($signupStep==='otp'):?>
 <form method="post"><input type="hidden" name="csrf" value="<?=htmlspecialchars($_SESSION['auth_csrf'],ENT_QUOTES,'UTF-8')?>"><input type="hidden" name="signup_action" value="otp"><div class="form-group"><label for="otp">Four-digit verification code</label><input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4}" maxlength="4" placeholder="0000" required></div><button class="login-button" type="submit">Verify email</button></form>
@@ -756,7 +776,7 @@ function showAuth(view){const signup=view==='signup';document.getElementById('lo
 
 document.addEventListener("DOMContentLoaded", function () {
 
-    const loginForm = document.querySelector('form[method="POST"]');
+    const loginForm = document.querySelector('#loginView form');
     const loginButton = document.getElementById("loginButton");
 
     if (!loginForm || !loginButton) {
@@ -783,24 +803,53 @@ document.addEventListener("DOMContentLoaded", function () {
    PASSWORD SHOW / HIDE
 ========================================================= */
 
+function toggleFieldPassword(fieldId, button) {
+    const field = document.getElementById(fieldId);
+    if (!field || !button) return;
+    const reveal = field.type === 'password';
+    field.type = reveal ? 'text' : 'password';
+    button.textContent = reveal ? '🙈' : '👁';
+    button.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+    button.setAttribute('aria-pressed', String(reveal));
+}
 function togglePassword() {
-
-    const password =
-        document.getElementById("password");
-
-
-    if (password.type === "password") {
-
-        password.type = "text";
-
-    } else {
-
-        password.type = "password";
-
-    }
-
+    toggleFieldPassword('password', document.querySelector('#password + button'));
 }
 
+</script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const action = document.querySelector('#signupView input[name="signup_action"][value="start"]');
+    const signupForm = action ? action.form : null;
+    if (!signupForm) return;
+    const email = document.getElementById('email');
+    const confirmEmail = document.getElementById('confirm_email');
+    const password = document.getElementById('new_password');
+    const confirmPassword = document.getElementById('confirm_password');
+    const message = document.getElementById('signupMatchMessage');
+
+    function validateMatches() {
+        const emailMismatch = !!confirmEmail.value && email.value.trim().toLowerCase() !== confirmEmail.value.trim().toLowerCase();
+        const passwordMismatch = !!confirmPassword.value && password.value !== confirmPassword.value;
+        confirmEmail.setCustomValidity(emailMismatch ? 'Email addresses do not match.' : '');
+        confirmPassword.setCustomValidity(passwordMismatch ? 'Passwords do not match.' : '');
+        if (emailMismatch || passwordMismatch) {
+            message.textContent = emailMismatch ? 'Email addresses do not match.' : 'Passwords do not match.';
+            message.style.color = '#c62828';
+            message.style.display = 'block';
+        } else {
+            message.style.display = 'none';
+        }
+    }
+    [email, confirmEmail, password, confirmPassword].forEach(field => field.addEventListener('input', validateMatches));
+    signupForm.addEventListener('submit', function (event) {
+        validateMatches();
+        if (!signupForm.checkValidity()) {
+            event.preventDefault();
+            signupForm.reportValidity();
+        }
+    });
+});
 </script>
 </body>
 </html>
