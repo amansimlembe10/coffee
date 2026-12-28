@@ -138,8 +138,14 @@ This code expires in 10 minutes. Do not share it."
             '; message=' . substr($providerMessage, 0, 500) .
             '; response=' . substr((string)$response, 0, 1000));
 
-        if ($httpCode === 401 || $httpCode === 403) {
-            return [false, 'Resend rejected the API key or sender. Check RESEND_API_KEY and verify that OTP_FROM_EMAIL uses a domain verified in Resend.'];
+        if ($httpCode === 403 && stripos($providerMessage, 'testing emails') !== false) {
+            return [false, 'Resend is still in testing mode. It only allows delivery to amansimlembe10@gmail.com. To send verification codes to other users, verify your sending domain in Resend and set OTP_FROM_EMAIL to an address on that verified domain.'];
+        }
+        if ($httpCode === 401) {
+            return [false, 'Resend rejected the API key. Check that RESEND_API_KEY in Render contains the correct active API key.'];
+        }
+        if ($httpCode === 403) {
+            return [false, 'Resend blocked this sender. Check your Resend account permissions and verify the domain used by OTP_FROM_EMAIL.'];
         }
         if ($httpCode === 422) {
             return [false, 'Resend rejected the sender or recipient. Check OTP_FROM_EMAIL, verify the sender domain in Resend, and confirm the recipient address.'];
@@ -164,9 +170,8 @@ if($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['signup_action'])){
  if(!hash_equals($_SESSION['auth_csrf'],(string)($_POST['csrf']??'')))throw new RuntimeException('Security token expired. Reload and try again.');
  $act=(string)$_POST['signup_action'];
  if($act==='start'){
-  $email=strtolower(trim((string)($_POST['email']??'')));$confirmEmail=strtolower(trim((string)($_POST['confirm_email']??'')));$name=trim((string)($_POST['display_name']??''));$password=(string)($_POST['new_password']??'');
+  $email=strtolower(trim((string)($_POST['email']??'')));$name=trim((string)($_POST['display_name']??''));$password=(string)($_POST['new_password']??'');
    if(!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($email)>100||mb_strlen($name)<2||mb_strlen($name)>150||strlen($password)<6)throw new RuntimeException('Enter a valid email, name and password of at least 6 characters.');
-   if($email!==$confirmEmail)throw new RuntimeException('Email addresses do not match. Please enter the same email address in both fields.');
    if(!hash_equals($password,(string)($_POST['confirm_password']??'')))throw new RuntimeException('Passwords do not match. Please enter the same password in both fields.');
   $q=$pdo->prepare('SELECT 1 FROM users WHERE lower(username)=?');$q->execute([$email]);if($q->fetchColumn())throw new RuntimeException('This email is already registered. Please log in.');
   $q=$pdo->prepare('SELECT sent_at FROM signup_otps WHERE email=?');$q->execute([$email]);$last=$q->fetchColumn();if($last&&time()-strtotime($last)<60)throw new RuntimeException('Please wait one minute before requesting another code.');
@@ -742,7 +747,6 @@ body{background:#f5f3f0;color:#292524}
 <form method="post"><input type="hidden" name="csrf" value="<?=htmlspecialchars($_SESSION['auth_csrf'],ENT_QUOTES,'UTF-8')?>"><input type="hidden" name="signup_action" value="start">
 <div class="form-group"><label for="display_name">Full name</label><input id="display_name" name="display_name" maxlength="150" autocomplete="name" placeholder="Your full name" required></div>
 <div class="form-group"><label for="email">Email address</label><input id="email" type="email" name="email" maxlength="100" autocomplete="email" placeholder="name@example.com" required></div>
-<div class="form-group"><label for="confirm_email">Confirm email address</label><input id="confirm_email" type="email" name="confirm_email" maxlength="100" autocomplete="off" placeholder="Re-enter your email address" required></div>
 <div class="form-group"><label for="new_password">Create password</label><div class="password-wrapper"><input id="new_password" type="password" name="new_password" minlength="6" autocomplete="new-password" placeholder="At least 6 characters" required><button type="button" class="password-toggle" aria-label="Show password" aria-pressed="false" onclick="toggleFieldPassword('new_password',this)">👁</button></div></div>
 <div class="form-group"><label for="confirm_password">Confirm password</label><div class="password-wrapper"><input id="confirm_password" type="password" name="confirm_password" minlength="6" autocomplete="new-password" placeholder="Re-enter your password" required><button type="button" class="password-toggle" aria-label="Show password" aria-pressed="false" onclick="toggleFieldPassword('confirm_password',this)">👁</button></div></div>
 <p id="signupMatchMessage" class="auth-note" aria-live="polite" style="display:none;margin:-5px 0 12px;text-align:left"></p>
@@ -822,28 +826,24 @@ document.addEventListener('DOMContentLoaded', function () {
     const action = document.querySelector('#signupView input[name="signup_action"][value="start"]');
     const signupForm = action ? action.form : null;
     if (!signupForm) return;
-    const email = document.getElementById('email');
-    const confirmEmail = document.getElementById('confirm_email');
     const password = document.getElementById('new_password');
     const confirmPassword = document.getElementById('confirm_password');
     const message = document.getElementById('signupMatchMessage');
 
-    function validateMatches() {
-        const emailMismatch = !!confirmEmail.value && email.value.trim().toLowerCase() !== confirmEmail.value.trim().toLowerCase();
-        const passwordMismatch = !!confirmPassword.value && password.value !== confirmPassword.value;
-        confirmEmail.setCustomValidity(emailMismatch ? 'Email addresses do not match.' : '');
-        confirmPassword.setCustomValidity(passwordMismatch ? 'Passwords do not match.' : '');
-        if (emailMismatch || passwordMismatch) {
-            message.textContent = emailMismatch ? 'Email addresses do not match.' : 'Passwords do not match.';
+    function validatePasswords() {
+        const mismatch = !!confirmPassword.value && password.value !== confirmPassword.value;
+        confirmPassword.setCustomValidity(mismatch ? 'Passwords do not match.' : '');
+        if (mismatch) {
+            message.textContent = 'Passwords do not match.';
             message.style.color = '#c62828';
             message.style.display = 'block';
         } else {
             message.style.display = 'none';
         }
     }
-    [email, confirmEmail, password, confirmPassword].forEach(field => field.addEventListener('input', validateMatches));
+    [password, confirmPassword].forEach(field => field.addEventListener('input', validatePasswords));
     signupForm.addEventListener('submit', function (event) {
-        validateMatches();
+        validatePasswords();
         if (!signupForm.checkValidity()) {
             event.preventDefault();
             signupForm.reportValidity();
